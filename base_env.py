@@ -6,13 +6,45 @@ for wrapping reasoning-gym datasets as OpenReward environments.
 
 from __future__ import annotations
 
+import math
+import re
 from typing import ClassVar
 
 import reasoning_gym
 from openreward.environments import Environment, JSONObject, TextBlock, ToolOutput, tool
 from pydantic import BaseModel, Field
+from reasoning_gym.dataset import ProceduralDataset
 
 from post2000_filter import mentions_post_2000_topic
+
+DECIMAL = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)")
+
+
+def _same_text_or_number(answer: str, oracle: str) -> bool:
+    """Exact match up to whitespace, or two plain decimal numbers of equal value ("-1.0" == "-1")."""
+    a, o = " ".join(answer.split()), " ".join(oracle.split())
+    if a == o:
+        return True
+    if DECIMAL.fullmatch(a) and DECIMAL.fullmatch(o):
+        return math.isclose(float(a), float(o), rel_tol=1e-9, abs_tol=1e-12)
+    return False
+
+
+def binary_score(dataset, answer: str, entry: dict) -> tuple[float, float]:
+    """(reward, raw score): the reward is 1.0 for a correct answer and 0.0 otherwise.
+
+    reasoning_gym's default scorer (ProceduralDataset.score_answer, kept by about a third of the
+    datasets) gives substring credit len(oracle)/len(answer): "-18" earns 0.67 against "-1". For
+    those datasets an answer counts only if it equals the oracle up to whitespace or is the same
+    decimal number. Datasets with their own scorer count only full marks: their partial credit
+    (a near miss, a wrong format, a valid but suboptimal solution) earns 0.
+    """
+    raw = float(dataset.score_answer(answer=answer, entry=entry) or 0.0)
+    if type(dataset).score_answer is ProceduralDataset.score_answer:
+        correct = isinstance(answer, str) and _same_text_or_number(answer, str(entry["answer"]))
+    else:
+        correct = raw >= 1.0 - 1e-9
+    return (1.0 if correct else 0.0), raw
 
 
 class SubmitAnswerInput(BaseModel):
@@ -129,9 +161,8 @@ class ReasoningGymBase(Environment):
     async def submit_answer(self, params: SubmitAnswerInput) -> ToolOutput:
         """Submit your answer for algorithmic verification.
 
-        This tool uses the reasoning-gym package's built-in scoring mechanism
-        to verify the answer. Scores range from 0.0 (incorrect) to 1.0 (correct),
-        with some datasets supporting partial credit.
+        The answer is checked algorithmically. The reward is 1.0 for a correct
+        answer and 0.0 otherwise; there is no partial credit.
 
         Args:
             params: Input containing the answer string
@@ -139,16 +170,9 @@ class ReasoningGymBase(Environment):
         Returns:
             ToolOutput with feedback, score, and metadata
         """
-        # Use reasoning-gym's algorithmic verification
-        score = self.dataset.score_answer(answer=params.answer, entry=self.entry)
-
-        # Determine feedback message based on score
-        if score == 1.0:
-            feedback = "✅ Correct!"
-        elif score > 0.0:
-            feedback = f"⚠️ Partially correct (score: {score:.2f})"
-        else:
-            feedback = "❌ Incorrect"
+        # Binary reward on top of reasoning-gym's algorithmic verification
+        score, raw_score = binary_score(self.dataset, params.answer, self.entry)
+        feedback = "✅ Correct!" if score == 1.0 else "❌ Incorrect"
 
         # Include expected answer if available and answer is incorrect
         expected = self.entry.get("answer")
@@ -162,6 +186,7 @@ class ReasoningGymBase(Environment):
             "submitted_answer": params.answer,
             "expected_answer": expected,
             "score": score,
+            "raw_score": raw_score,
         }
 
         # Include example correct answer if provided in metadata (e.g., rubiks_cube)

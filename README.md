@@ -25,7 +25,7 @@ Agents are given a standard environment with no sandbox or file system access.
 
 There is one split per dataset in this environment:
 
-- **train**: 500 tasks per dataset (default, configurable)
+- **train**: 1,000 tasks per dataset (default, configurable)
 
 Datasets span 12 categories:
 - Algebra (6): Complex arithmetic, polynomial equations, integration
@@ -43,7 +43,12 @@ Datasets span 12 categories:
 
 ## Reward Structure
 
-This is a single-turn environment. The agent submits an answer via the `submit_answer` tool. Verification is algorithmic via reasoning-gym's `score_answer()` function. Most datasets use exact match scoring (0.0 or 1.0), with some supporting partial credit (e.g., Rubik's cube: 0.0-1.0 based on solution quality).
+This is a single-turn environment. The agent submits an answer via the `submit_answer` tool. Verification is algorithmic via reasoning-gym's `score_answer()` function, and the reward is binary: 1.0 for a correct answer, 0.0 otherwise.
+
+- Datasets that keep reasoning-gym's default scorer (32 of them) would otherwise give substring credit, `len(expected)/len(answer)`, so `-18` would earn 0.67 against `-1`. For these, an answer counts only if it equals the expected answer up to whitespace, or is the same plain decimal number (`-1.0` for `-1`).
+- Datasets with their own scorer count only full marks; their partial credit (a near miss, a wrong format, a valid but suboptimal solution) earns 0.
+
+The tool's metadata keeps reasoning-gym's raw score as `raw_score`.
 
 ## Data
 
